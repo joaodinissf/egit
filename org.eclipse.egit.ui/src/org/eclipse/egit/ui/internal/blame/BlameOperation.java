@@ -55,6 +55,7 @@ import org.eclipse.jface.text.revisions.IRevisionRulerColumnExtension;
 import org.eclipse.jface.text.revisions.RevisionInformation;
 import org.eclipse.jface.text.source.IVerticalRulerInfo;
 import org.eclipse.jface.util.Geometry;
+import org.eclipse.jface.util.IPropertyChangeListener;
 import org.eclipse.jface.viewers.ISelection;
 import org.eclipse.jface.viewers.ISelectionChangedListener;
 import org.eclipse.jface.viewers.IStructuredSelection;
@@ -521,19 +522,22 @@ public class BlameOperation implements IEGitOperation {
 					control.setData(flagName, Boolean.TRUE);
 				}
 			}
-			if (currentHead != null && storage instanceof IFile
-					&& editor.isChangeInformationShowing()) {
-				refreshOnHeadChange(editor, revisionRuler, creator, presenter,
-						currentHead);
+			ObjectId anchor = startCommit != null ? startCommit.toObjectId()
+					: currentHead;
+			if (anchor != null && editor.isChangeInformationShowing()) {
+				boolean trackHead = startCommit == null
+						&& storage instanceof IFile;
+				installRefreshHooks(editor, revisionRuler, creator, presenter,
+						anchor, trackHead);
 			}
 		}
 	}
 
-	private void refreshOnHeadChange(AbstractDecoratedTextEditor editor,
+	private void installRefreshHooks(AbstractDecoratedTextEditor editor,
 			IRevisionRulerColumn ruler,
 			IInformationControlCreator hoverPopupCreator,
-			IInformationControlCreator hoverPresenter,
-			ObjectId currentHead) {
+			IInformationControlCreator hoverPresenter, ObjectId anchor,
+			boolean trackHead) {
 		String flagName = getClass().getName() + ".editorHooks"; //$NON-NLS-1$
 		Control control = ruler.getControl();
 		Object flag = control.getData(flagName);
@@ -546,37 +550,75 @@ public class BlameOperation implements IEGitOperation {
 		IPartService partService = editor.getEditorSite()
 				.getService(IPartService.class);
 		partService.addPartListener(visibilityTracker);
-		RefsChangedListener refsTracker = new RefsChangedListener() {
+		// Historical annotations are anchored to a fixed commit and do
+		// not follow HEAD, so only working-tree annotations register a
+		// refs listener.
+		ListenerHandle handle = null;
+		if (trackHead) {
+			RefsChangedListener refsTracker = new RefsChangedListener() {
 
-			private ObjectId lastHead = currentHead;
+				private ObjectId lastHead = anchor;
 
-			@Override
-			public void onRefsChanged(RefsChangedEvent event) {
-				try {
-					ObjectId head = event.getRepository()
-							.resolve(Constants.HEAD);
-					if (head != null && !head.equals(lastHead)) {
-						lastHead = head;
-						Display display = PlatformUI.getWorkbench()
-								.getDisplay();
-						if (display != null && !display.isDisposed()) {
-							display.asyncExec(() -> {
-								if (editor.isChangeInformationShowing()) {
-									visibilityTracker.runWhenVisible(
-											() -> updateBlame(head, ruler,
-													hoverPopupCreator,
-													hoverPresenter, editor));
-								}
-							});
+				@Override
+				public void onRefsChanged(RefsChangedEvent event) {
+					try {
+						ObjectId head = event.getRepository()
+								.resolve(Constants.HEAD);
+						if (head != null && !head.equals(lastHead)) {
+							lastHead = head;
+							Display display = PlatformUI.getWorkbench()
+									.getDisplay();
+							if (display != null && !display.isDisposed()) {
+								display.asyncExec(() -> {
+									if (editor.isChangeInformationShowing()) {
+										visibilityTracker.runWhenVisible(
+												() -> updateBlame(head, ruler,
+														hoverPopupCreator,
+														hoverPresenter,
+														editor));
+									}
+								});
+							}
 						}
+					} catch (IOException e) {
+						Activator.logError(e.getLocalizedMessage(), e);
 					}
-				} catch (IOException e) {
-					Activator.logError(e.getLocalizedMessage(), e);
 				}
+			};
+			handle = repository.getListenerList()
+					.addRefsChangedListener(refsTracker);
+		}
+		IPreferenceStore store = Activator.getDefault().getPreferenceStore();
+		IPropertyChangeListener prefsTracker = event -> {
+			String property = event.getProperty();
+			if (!UIPreferences.BLAME_IGNORE_REVS.equals(property)
+					&& !UIPreferences.BLAME_IGNORE_WHITESPACE
+							.equals(property)) {
+				return;
+			}
+			try {
+				ObjectId head = trackHead
+						? repository.resolve(Constants.HEAD)
+						: anchor;
+				if (head == null) {
+					return;
+				}
+				Display display = PlatformUI.getWorkbench().getDisplay();
+				if (display != null && !display.isDisposed()) {
+					display.asyncExec(() -> {
+						if (editor.isChangeInformationShowing()) {
+							visibilityTracker.runWhenVisible(
+									() -> updateBlame(head, ruler,
+											hoverPopupCreator, hoverPresenter,
+											editor));
+						}
+					});
+				}
+			} catch (IOException e) {
+				Activator.logError(e.getLocalizedMessage(), e);
 			}
 		};
-		ListenerHandle handle = repository.getListenerList()
-				.addRefsChangedListener(refsTracker);
+		store.addPropertyChangeListener(prefsTracker);
 		control.setData(flagName, Boolean.TRUE);
 		// We don't get any event when revision information is hidden. So we
 		// have to hack a bit and replace the action to be able to remove our
@@ -588,7 +630,10 @@ public class BlameOperation implements IEGitOperation {
 			@Override
 			public void run() {
 				control.setData(flagName, null);
-				handle.remove();
+				if (handle != null) {
+					handle.remove();
+				}
+				store.removePropertyChangeListener(prefsTracker);
 				partService.removePartListener(visibilityTracker);
 				editor.setAction(ITextEditorActionConstants.REVISION_HIDE_INFO,
 						existingAction);
@@ -602,7 +647,10 @@ public class BlameOperation implements IEGitOperation {
 				newAction);
 		// Remove the listeners when the editor is disposed.
 		ruler.getControl().addDisposeListener(event -> {
-			handle.remove();
+			if (handle != null) {
+				handle.remove();
+			}
+			store.removePropertyChangeListener(prefsTracker);
 			partService.removePartListener(visibilityTracker);
 		});
 	}
