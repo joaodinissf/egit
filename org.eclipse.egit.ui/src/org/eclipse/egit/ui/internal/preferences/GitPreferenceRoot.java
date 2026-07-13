@@ -364,6 +364,8 @@ public class GitPreferenceRoot extends DoublePreferencesPreferencePage
 		blameGroup.setText(UIText.GitPreferenceRoot_BlameGroupHeader);
 		addField(new BooleanFieldEditor(UIPreferences.BLAME_IGNORE_WHITESPACE,
 				UIText.GitPreferenceRoot_BlameIgnoreWhitespaceLabel, blameGroup));
+		addField(new BooleanFieldEditor(UIPreferences.BLAME_IGNORE_REVS,
+				UIText.GitPreferenceRoot_BlameIgnoreRevsLabel, blameGroup));
 		updateMargins(blameGroup);
 
 		Group secureGroup = new Group(main, SWT.SHADOW_ETCHED_IN);

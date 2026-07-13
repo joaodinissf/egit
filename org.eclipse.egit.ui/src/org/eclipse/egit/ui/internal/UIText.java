@@ -736,6 +736,9 @@ public class UIText extends NLS {
 	public static String GitPreferenceRoot_BlameGroupHeader;
 
 	/** */
+	public static String GitPreferenceRoot_BlameIgnoreRevsLabel;
+
+	/** */
 	public static String GitPreferenceRoot_BlameIgnoreWhitespaceLabel;
 
 	/** */

@@ -46,6 +46,7 @@ import org.eclipse.egit.ui.internal.history.HistoryPageInput;
 import org.eclipse.egit.ui.internal.revision.FileRevisionEditorInput;
 import org.eclipse.jface.action.Action;
 import org.eclipse.jface.action.IAction;
+import org.eclipse.jface.preference.IPreferenceStore;
 import org.eclipse.jface.text.BadLocationException;
 import org.eclipse.jface.text.IDocument;
 import org.eclipse.jface.text.IInformationControlCreator;
@@ -59,11 +60,14 @@ import org.eclipse.jface.viewers.ISelectionChangedListener;
 import org.eclipse.jface.viewers.IStructuredSelection;
 import org.eclipse.jface.viewers.SelectionChangedEvent;
 import org.eclipse.jgit.api.BlameCommand;
+import org.eclipse.jgit.api.errors.JGitInternalException;
 import org.eclipse.jgit.blame.BlameResult;
+import org.eclipse.jgit.blame.IgnoreRevsFileException;
 import org.eclipse.jgit.diff.RawTextComparator;
 import org.eclipse.jgit.events.ListenerHandle;
 import org.eclipse.jgit.events.RefsChangedEvent;
 import org.eclipse.jgit.events.RefsChangedListener;
+import org.eclipse.jgit.lib.ConfigConstants;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
 import org.eclipse.jgit.lib.Repository;
@@ -311,19 +315,7 @@ public class BlameOperation implements IEGitOperation {
 			ObjectId start, String path, IProgressMonitor monitor) {
 		SubMonitor progress = SubMonitor.convert(monitor, 2);
 		RevisionInformation info = new RevisionInformation();
-		BlameCommand command = new BlameCommand(repo).setFollowFileRenames(true)
-				.setFilePath(path).setStartCommit(start);
-		if (Activator.getDefault().getPreferenceStore()
-				.getBoolean(UIPreferences.BLAME_IGNORE_WHITESPACE))
-			command.setTextComparator(RawTextComparator.WS_IGNORE_ALL);
-
-		BlameResult result;
-		try {
-			result = command.call();
-		} catch (Exception e1) {
-			Activator.error(e1.getMessage(), e1);
-			return null;
-		}
+		BlameResult result = computeBlame(repo, start, path);
 		progress.worked(1);
 		if (result == null) {
 			return null;
@@ -367,6 +359,93 @@ public class BlameOperation implements IEGitOperation {
 			previous.register();
 		}
 		return info;
+	}
+
+	/**
+	 * Compute the blame for the file, honoring the blame preferences.
+	 * <p>
+	 * If a file named by {@code blame.ignoreRevsFile} is missing or
+	 * broken, command line git fails the blame. In an IDE failing the
+	 * whole annotation is unhelpful: log a warning and retry without
+	 * ignore-revs files instead.
+	 *
+	 * @param repo
+	 *            repository the file lives in
+	 * @param start
+	 *            commit to start blaming from
+	 * @param path
+	 *            repository-relative path of the file
+	 * @return the blame result, or {@code null} on failure
+	 */
+	static BlameResult computeBlame(Repository repo, ObjectId start,
+			String path) {
+		try {
+			return createBlameCommand(repo, start, path).call();
+		} catch (JGitInternalException e1) {
+			// BlameCommand.call() wraps a broken ignore-revs file in a
+			// JGitInternalException; only then is retrying worthwhile.
+			if (e1.getCause() instanceof IgnoreRevsFileException) {
+				Activator.logWarning(e1.getMessage(), e1);
+				return blameWithoutIgnoreRevs(repo, start, path);
+			}
+			Activator.error(e1.getMessage(), e1);
+			return null;
+		} catch (Exception e1) {
+			Activator.error(e1.getMessage(), e1);
+			return null;
+		}
+	}
+
+	private static BlameResult blameWithoutIgnoreRevs(Repository repo,
+			ObjectId start, String path) {
+		try {
+			return createBlameCommand(repo, start, path)
+					.setIgnoreRevsFile("").call(); //$NON-NLS-1$
+		} catch (Exception e) {
+			Activator.error(e.getMessage(), e);
+			return null;
+		}
+	}
+
+	/**
+	 * Create the blame command for the file, honoring the blame
+	 * preferences.
+	 *
+	 * @param repo
+	 *            repository the file lives in
+	 * @param start
+	 *            commit to start blaming from
+	 * @param path
+	 *            repository-relative path of the file
+	 * @return the configured command
+	 */
+	static BlameCommand createBlameCommand(Repository repo, ObjectId start,
+			String path) {
+		BlameCommand command = new BlameCommand(repo).setFollowFileRenames(true)
+				.setFilePath(path).setStartCommit(start);
+		IPreferenceStore store = Activator.getDefault().getPreferenceStore();
+		if (store.getBoolean(UIPreferences.BLAME_IGNORE_WHITESPACE)) {
+			command.setTextComparator(RawTextComparator.WS_IGNORE_ALL);
+		}
+		if (!store.getBoolean(UIPreferences.BLAME_IGNORE_REVS)) {
+			command.setIgnoreRevsFile(""); //$NON-NLS-1$
+		} else if (!repo.isBare()) {
+			// Honor the conventional .git-blame-ignore-revs file in the
+			// working tree root when no blame.ignoreRevsFile is
+			// configured, as GitHub's blame view does. A configured file
+			// takes precedence and is read by JGit itself.
+			boolean configured = repo.getConfig()
+					.getStringList(ConfigConstants.CONFIG_BLAME_SECTION, null,
+							ConfigConstants.CONFIG_KEY_IGNORE_REVS_FILE).length > 0;
+			if (!configured) {
+				File conventional = new File(repo.getWorkTree(),
+						".git-blame-ignore-revs"); //$NON-NLS-1$
+				if (conventional.isFile()) {
+					command.setIgnoreRevsFile(conventional.getName());
+				}
+			}
+		}
+		return command;
 	}
 
 	private void openEditor(RevisionInformation info, ObjectId currentHead) {
@@ -539,6 +618,9 @@ public class BlameOperation implements IEGitOperation {
 				try {
 					RevisionInformation info = computeRevisions(repository,
 							head, path, monitor);
+					if (info == null) {
+						return Status.CANCEL_STATUS;
+					}
 					Control control = ruler.getControl();
 					Display display = control.getDisplay();
 					display.asyncExec(() -> {
