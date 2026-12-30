@@ -279,17 +279,17 @@ public class BlameOperation implements IEGitOperation {
 		RevisionInformation info;
 		ObjectId currentHead = null;
 		if (startCommit != null) {
-			info = computeRevisions(repository, startCommit, path,
+			info = computeRevisions(repository, startCommit, path, true,
 					progress.newChild(2));
 		} else {
 			try {
 				currentHead = repository.resolve(Constants.HEAD);
 			} catch (IOException e) {
-				Activator
-						.error("Error resolving HEAD for showing annotations in repository: " + repository, e); //$NON-NLS-1$
+				Activator.handleError(UIText.ShowBlameHandler_errorMessage, e,
+						true);
 				return;
 			}
-			info = computeRevisions(repository, currentHead, path,
+			info = computeRevisions(repository, currentHead, path, true,
 					progress.newChild(2));
 		}
 		if (info == null) {
@@ -308,7 +308,8 @@ public class BlameOperation implements IEGitOperation {
 	}
 
 	private static RevisionInformation computeRevisions(Repository repo,
-			ObjectId start, String path, IProgressMonitor monitor) {
+			ObjectId start, String path, boolean showError,
+			IProgressMonitor monitor) {
 		SubMonitor progress = SubMonitor.convert(monitor, 2);
 		RevisionInformation info = new RevisionInformation();
 		BlameCommand command = new BlameCommand(repo).setFollowFileRenames(true)
@@ -321,7 +322,7 @@ public class BlameOperation implements IEGitOperation {
 		try {
 			result = command.call();
 		} catch (Exception e1) {
-			Activator.error(e1.getMessage(), e1);
+			Activator.handleError(e1.getMessage(), e1, showError);
 			return null;
 		}
 		progress.worked(1);
@@ -538,7 +539,7 @@ public class BlameOperation implements IEGitOperation {
 			protected IStatus run(IProgressMonitor monitor) {
 				try {
 					RevisionInformation info = computeRevisions(repository,
-							head, path, monitor);
+							head, path, false, monitor);
 					if (info == null) {
 						return Status.OK_STATUS;
 					}
